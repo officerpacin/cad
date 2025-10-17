@@ -1,0 +1,354 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>One-Repo CAD</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body{font-family:Inter,Arial;background:#071428;color:#e6eef6;margin:0;padding:12px}
+    header{display:flex;align-items:center;gap:12px}
+    .btn{background:#06b6d4;color:#012;border:0;padding:8px 10px;border-radius:8px;cursor:pointer}
+    .ghost{background:transparent;border:1px solid rgba(255,255,255,0.06);color:#9fb0bd}
+    .grid{display:grid;grid-template-columns:1fr 320px;gap:12px;margin-top:12px}
+    .panel{background:rgba(255,255,255,0.02);padding:12px;border-radius:10px}
+    .list{max-height:420px;overflow:auto;margin-top:8px;display:grid;gap:8px}
+    .item{padding:8px;border-radius:8px;background:rgba(255,255,255,0.01);display:flex;justify-content:space-between;align-items:center}
+    .chip{padding:6px 8px;border-radius:999px;background:rgba(255,255,255,0.02);font-size:12px}
+    footer{margin-top:12px;color:#9aa6b2}
+    .admin-only{display:none}
+  </style>
+</head>
+<body>
+  <header>
+    <h1 style="margin:0">One-Repo CAD</h1>
+    <div style="flex:1"></div>
+    <div id="authArea">
+      <button id="loginBtn" class="btn">Login with Discord</button>
+      <button id="logoutBtn" class="ghost" style="display:none">Logout</button>
+    </div>
+  </header>
+
+  <div style="margin-top:8px;color:#9aa6b2">Logged in as: <span id="me">not logged in</span></div>
+
+  <div class="grid">
+    <div>
+      <div class="panel">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong>Dispatch Panel</strong>
+          <div>
+            <select id="filterType"><option value="">All</option><option value="police">Police</option><option value="fire">Fire</option></select>
+            <button id="refreshBtn" class="ghost">Refresh</button>
+          </div>
+        </div>
+
+        <div style="margin-top:8px;display:flex;gap:8px">
+          <input id="callAddr" placeholder="Address or description" style="flex:1;padding:8px;border-radius:8px;background:transparent;border:1px solid rgba(255,255,255,0.04);color:inherit"/>
+          <select id="callType"><option value="police">Police</option><option value="fire">Fire</option></select>
+          <select id="callPriority"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option></select>
+          <button id="createCall" class="btn">Create</button>
+        </div>
+
+        <div id="callsList" class="list"></div>
+      </div>
+
+      <div class="panel" style="margin-top:12px">
+        <strong>Police Panel</strong>
+        <div id="policeList" class="list"></div>
+      </div>
+
+      <div class="panel" style="margin-top:12px">
+        <strong>Fire Panel</strong>
+        <div id="fireList" class="list"></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="panel">
+        <div style="display:flex;justify-content:space-between;align-items:center"><strong>Units</strong>
+          <div><button id="openUnitsAdmin" class="ghost admin-only">Units Admin</button></div>
+        </div>
+        <div style="margin-top:8px;display:flex;gap:8px">
+          <input id="unitCallsign" placeholder="Callsign" style="flex:1;padding:8px;border-radius:8px;background:transparent;border:1px solid rgba(255,255,255,0.04);color:inherit"/>
+          <select id="unitDept"></select>
+          <button id="createUnit" class="btn">Add</button>
+        </div>
+        <div id="unitsList" class="list"></div>
+      </div>
+
+      <div class="panel admin-only" style="margin-top:12px">
+        <strong>Admin Panel</strong>
+        <div style="margin-top:8px">
+          <label>Departments</label>
+          <div style="display:flex;gap:8px;margin-top:6px">
+            <input id="deptName" placeholder="New department"/>
+            <button id="addDept" class="btn">Add Dept</button>
+          </div>
+          <div id="deptList" class="list" style="margin-top:8px"></div>
+        </div>
+
+        <div style="margin-top:12px">
+          <label>Identifier Rules</label>
+          <div style="display:flex;gap:8px;margin-top:6px">
+            <input id="rulePattern" placeholder="pattern (regex)"/>
+            <input id="ruleDesc" placeholder="description"/>
+            <button id="addRule" class="btn">Add Rule</button>
+          </div>
+          <div id="rulesList" class="list" style="margin-top:8px"></div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <footer>
+    <div>Single repo CAD — Discord login, dispatch, units, admin.</div>
+  </footer>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const socket = io();
+
+// auth buttons
+const loginBtn = document.getElementById('loginBtn');
+const logoutBtn = document.getElementById('logoutBtn');
+const meEl = document.getElementById('me');
+
+loginBtn.onclick = () => window.location.href = '/auth/discord';
+logoutBtn.onclick = async () => {
+  await fetch('/logout', { method: 'POST' });
+  location.reload();
+};
+
+async function api(path, opts = {}) {
+  opts.headers = opts.headers || {};
+  opts.credentials = 'include';
+  const res = await fetch('/.api' + path, opts); // will be proxied in server
+  if (res.status === 401) { setLoggedOut(); throw new Error('unauth'); }
+  return res.json();
+}
+
+function setLoggedIn(user) {
+  meEl.textContent = user.display_name + ' (' + user.role + ')';
+  loginBtn.style.display = 'none';
+  logoutBtn.style.display = 'inline-block';
+  // show admin features if admin
+  if (user.role === 'admin') document.querySelectorAll('.admin-only').forEach(el=>el.style.display = 'block');
+}
+
+function setLoggedOut() {
+  meEl.textContent = 'not logged in';
+  loginBtn.style.display = 'inline-block';
+  logoutBtn.style.display = 'none';
+  document.querySelectorAll('.admin-only').forEach(el=>el.style.display = 'none');
+}
+
+async function fetchMe() {
+  const r = await fetch('/api/me', { credentials: 'include' });
+  const j = await r.json();
+  if (j.loggedIn) setLoggedIn(j.user); else setLoggedOut();
+  return j;
+}
+
+// load initial state
+async function refreshAll(){
+  try {
+    const [callsRes, unitsRes, depRes, rulesRes] = await Promise.all([
+      fetch('/api/calls', {credentials:'include'}).then(r=>r.json()),
+      fetch('/api/units', {credentials:'include'}).then(r=>r.json()),
+      fetch('/api/departments', {credentials:'include'}).then(r=>r.json()),
+      fetch('/api/identifier-rules', {credentials:'include'}).then(r=>r.json())
+    ]);
+    renderCalls(callsRes);
+    renderUnits(unitsRes);
+    renderDepartments(depRes);
+    renderRules(rulesRes);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+document.getElementById('refreshBtn').onclick = refreshAll;
+
+// create call
+document.getElementById('createCall').onclick = async () => {
+  const addr = document.getElementById('callAddr').value;
+  const type = document.getElementById('callType').value;
+  const priority = Number(document.getElementById('callPriority').value);
+  if (!addr) return alert('enter address');
+  await fetch('/api/calls', { method:'POST', credentials:'include', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ address: addr, type, priority })});
+  document.getElementById('callAddr').value = '';
+  refreshAll();
+};
+
+// create unit
+document.getElementById('createUnit').onclick = async () => {
+  const callsign = document.getElementById('unitCallsign').value;
+  const dept = document.getElementById('unitDept').value || null;
+  if (!callsign) return alert('enter callsign');
+  await fetch('/api/units', { method:'POST', credentials:'include', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ callsign, dept_id: dept })});
+  document.getElementById('unitCallsign').value = '';
+  refreshAll();
+};
+
+// departments admin
+document.getElementById('addDept').onclick = async () => {
+  const name = document.getElementById('deptName').value;
+  if (!name) return alert('enter name');
+  await fetch('/api/departments', { method:'POST', credentials:'include', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ name })});
+  document.getElementById('deptName').value = '';
+  refreshAll();
+};
+
+// identifier rules
+document.getElementById('addRule').onclick = async () => {
+  const pattern = document.getElementById('rulePattern').value;
+  const desc = document.getElementById('ruleDesc').value;
+  if (!pattern) return alert('enter pattern');
+  await fetch('/api/identifier-rules', { method:'POST', credentials:'include', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ pattern, description: desc })});
+  document.getElementById('rulePattern').value = ''; document.getElementById('ruleDesc').value = '';
+  refreshAll();
+};
+
+function renderCalls(calls) {
+  const list = document.getElementById('callsList');
+  const policeList = document.getElementById('policeList');
+  const fireList = document.getElementById('fireList');
+  list.innerHTML = '';
+  policeList.innerHTML = '';
+  fireList.innerHTML = '';
+  calls.forEach(c => {
+    const el = document.createElement('div');
+    el.className = 'item';
+    el.innerHTML = `<div><strong>${c.address}</strong><div style="font-size:12px;color:#9aa6b2">${c.type} • P${c.priority} • ${c.status}</div></div>
+      <div style="display:flex;gap:6px">
+        <button data-id="${c.id}" class="assignBtn ghost">Assign</button>
+        <button data-id="${c.id}" class="closeBtn ghost">Close</button>
+      </div>`;
+    list.appendChild(el);
+
+    // add to police/fire panels
+    const target = c.type === 'fire' ? fireList : policeList;
+    const copy = el.cloneNode(true);
+    target.appendChild(copy);
+  });
+
+  // attach assign listeners
+  document.querySelectorAll('.assignBtn').forEach(b=>{
+    b.onclick = async () => {
+      const callId = b.dataset.id;
+      const unitId = prompt('Enter unit ID or callsign to assign');
+      if (!unitId) return;
+      // allow entering callsign -> find unit id
+      // simple endpoint to find units
+      const units = await fetch('/api/units', { credentials:'include' }).then(r=>r.json());
+      let picked = units.find(u => u.id === unitId || u.callsign.toLowerCase() === unitId.toLowerCase());
+      if (!picked) return alert('Unit not found');
+      await fetch('/api/calls/' + callId + '/assign', { method:'POST', credentials:'include', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ unitId: picked.id })});
+      refreshAll();
+    };
+  });
+
+  document.querySelectorAll('.closeBtn').forEach(b=>{
+    b.onclick = async () => {
+      const callId = b.dataset.id;
+      if (!confirm('Close call?')) return;
+      await fetch('/api/calls/' + callId, { method:'PUT', credentials:'include', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ status:'closed' })});
+      refreshAll();
+    };
+  });
+}
+
+function renderUnits(units) {
+  const list = document.getElementById('unitsList');
+  const deptSelect = document.getElementById('unitDept');
+  list.innerHTML = '';
+  deptSelect.innerHTML = '<option value="">—</option>';
+  // fill dept select later by renderDepartments
+  units.forEach(u=>{
+    const el = document.createElement('div');
+    el.className = 'item';
+    el.innerHTML = `<div><strong>${u.callsign}</strong><div style="font-size:12px;color:#9aa6b2">${u.status} • ${u.dept_id || ''}</div></div>
+      <div style="display:flex;gap:6px">
+        <button data-id="${u.id}" class="toggleBtn ghost">Toggle</button>
+        <button data-id="${u.id}" class="deleteBtn ghost admin-only">Delete</button>
+      </div>`;
+    list.appendChild(el);
+  });
+
+  document.querySelectorAll('.toggleBtn').forEach(b=>{
+    b.onclick = async () => {
+      const id = b.dataset.id;
+      // toggle statuses simply by calling update unit (cycle)
+      const units = await fetch('/api/units', { credentials:'include' }).then(r=>r.json());
+      const u = units.find(x=>x.id===id);
+      const order = ['available','enroute','onscene','offduty'];
+      const idx = order.indexOf(u.status);
+      const next = order[(idx+1)%order.length];
+      await fetch('/api/units/' + id, { method:'PUT', credentials:'include', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ status: next })});
+      refreshAll();
+    };
+  });
+
+  document.querySelectorAll('.deleteBtn').forEach(b=>{
+    b.onclick = async () => {
+      if (!confirm('Delete unit?')) return;
+      await fetch('/api/units/' + b.dataset.id, { method:'DELETE', credentials:'include' });
+      refreshAll();
+    };
+  });
+}
+
+function renderDepartments(depts) {
+  const list = document.getElementById('deptList');
+  const deptSelect = document.getElementById('unitDept');
+  list.innerHTML = ''; deptSelect.innerHTML = '<option value="">—</option>';
+  depts.forEach(d=>{
+    const el = document.createElement('div');
+    el.className = 'item';
+    el.innerHTML = `<div><strong>${d.name}</strong></div><div><button data-id="${d.id}" class="delDept ghost admin-only">Delete</button></div>`;
+    list.appendChild(el);
+    const opt = document.createElement('option'); opt.value = d.id; opt.textContent = d.name; deptSelect.appendChild(opt);
+  });
+  document.querySelectorAll('.delDept').forEach(b=>{
+    b.onclick = async () => {
+      if (!confirm('Delete dept?')) return;
+      await fetch('/api/departments/' + b.dataset.id, { method:'DELETE', credentials:'include' });
+      refreshAll();
+    };
+  });
+}
+
+function renderRules(rules) {
+  const list = document.getElementById('rulesList');
+  list.innerHTML = '';
+  rules.forEach(r=>{
+    const el = document.createElement('div');
+    el.className = 'item';
+    el.innerHTML = `<div><strong>${r.pattern}</strong><div style="font-size:12px;color:#9aa6b2">${r.description || ''}</div></div><div><button data-id="${r.id}" class="delRule ghost admin-only">Delete</button></div>`;
+    list.appendChild(el);
+  });
+  document.querySelectorAll('.delRule').forEach(b=>{
+    b.onclick = async () => {
+      if (!confirm('Delete rule?')) return;
+      await fetch('/api/identifier-rules/' + b.dataset.id, { method:'DELETE', credentials:'include' });
+      refreshAll();
+    };
+  });
+}
+
+// realtime socket updates
+socket.on('connect', () => {
+  console.log('socket connected');
+});
+socket.on('calls:new', (c) => refreshAll());
+socket.on('calls:update', (c) => refreshAll());
+socket.on('calls:assign', (d) => refreshAll());
+socket.on('units:new', (u) => refreshAll());
+socket.on('units:update', (u) => refreshAll());
+socket.on('departments:update', (d) => refreshAll());
+
+// initial
+fetchMe().then(refreshAll);
+</script>
+</body>
+</html>
